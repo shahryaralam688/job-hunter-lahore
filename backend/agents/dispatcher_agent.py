@@ -1,3 +1,4 @@
+import html
 from typing import Any, Dict, List
 
 import httpx
@@ -70,11 +71,19 @@ class DispatcherAgent(BaseAgent):
                 top_matches = sorted(kits, key=lambda x: x["match_score"], reverse=True)[:5]
                 lines = [f"<b>Job Hunter Lahore — {len(kits)} New Match(es)</b>\n"]
                 for m in top_matches:
+                    safe_title = html.escape(str(m.get("title", "")))
+                    safe_company = html.escape(str(m.get("company", "")))
+                    safe_work_type = html.escape(str(m.get("work_type", "On-site")))
+                    safe_trust = html.escape(str(m.get("trust_badge", "Medium")))
+                    safe_reason = html.escape(str(m.get("fit_reason", "")))
+                    safe_url = html.escape(str(m.get("url", "")), quote=True)
+                    score_val = float(m.get("match_score", 0.0))
+                    score_str = f"{score_val:.1f}/100" if score_val > 10.0 else f"{score_val:.1f}/10"
                     lines.append(
-                        f"• <b>{m['title']}</b> @ {m['company']} "
-                        f"({m['match_score']:.1f}/10 · {m.get('work_type', 'On-site')})\n"
-                        f"  <i>{m.get('fit_reason', '')}</i>\n"
-                        f"  <a href=\"{m['url']}\">Apply Link</a>"
+                        f"• <b>{safe_title}</b> @ {safe_company} "
+                        f"({score_str} · {safe_work_type} · Trust: <b>{safe_trust}</b>)\n"
+                        f"  <i>{safe_reason}</i>\n"
+                        f"  <a href=\"{safe_url}\">Apply Link</a>"
                     )
                 text = "\n\n".join(lines)
                 try:

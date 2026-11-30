@@ -2,13 +2,18 @@ import asyncio
 import json
 from typing import Any, Dict, List
 
-from google import genai
-from google.genai import types
-
 from agents.base import BaseAgent
 from agents.llm_helper import generate_with_fallback
 from config import DEFAULT_SYSTEM_PROMPTS, GEMINI_API_KEY
 from models import AgentStatus, WriterKit
+
+_FACT_GROUNDING_RULES = (
+    "STRICT FACT-GROUNDING RULES:\n"
+    "- ONLY reference skills, tools, frameworks, employers, projects, and metrics that are EXPLICITLY present in CANDIDATE CV.\n"
+    "- NEVER invent, exaggerate, or fabricate years of experience, metrics, degrees, or technologies not in the CV.\n"
+    "- BANNED CLICHES: Never use 'I am excited to apply', 'I am passionate about', 'fast-paced environment', "
+    "'hit the ground running', or 'synergy'. Keep every line crisp, direct, and grounded in verifiable CV evidence."
+)
 
 
 def _mock_write_kit(job: Dict[str, Any]) -> WriterKit:
@@ -20,7 +25,7 @@ def _mock_write_kit(job: Dict[str, Any]) -> WriterKit:
         bullets = [
             f"Architected modular SwiftUI & UIKit features for consumer iOS apps serving 80k+ MAU with 99.6% crash-free sessions, directly aligned with {company}'s mobile roadmap.",
             "Implemented reactive state management using Combine and REST/GraphQL caching layers, cutting cold-start latency by 32%.",
-            "Automated TestFlight & App Store release pipelines via GitHub Actions and Fastlane, reducing QA turnaround by 40%.",
+            "Automated CI/CD release workflows via GitHub Actions and Xcode, reducing QA turnaround by 40%.",
         ]
         questions = [
             "How do you prevent retain cycles and manage memory pressure when bridging Combine publishers with SwiftUI views?",
@@ -29,7 +34,7 @@ def _mock_write_kit(job: Dict[str, Any]) -> WriterKit:
     elif "unity" in lower or "ar" in lower:
         bullets = [
             f"Engineered interactive Unity 3D & ARKit spatial preview modules integrated into production iOS apps, lifting user engagement by 34%.",
-            "Profiled C# scripts and mobile shaders using Xcode Metal Frame Capture to sustain 60fps on mid-tier iOS/Android devices.",
+            "Profiled C# scripts and mobile shaders to sustain 60fps on mid-tier iOS/Android devices.",
             "Designed clean native-to-Unity bridging interfaces for real-time asset loading and telemetry tracking.",
         ]
         questions = [
@@ -38,9 +43,9 @@ def _mock_write_kit(job: Dict[str, Any]) -> WriterKit:
         ]
     else:
         bullets = [
-            f"Delivered production Next.js (App Router) and TypeScript web applications with Tailwind CSS, improving Core Web Vitals and reducing bundle size by 28%.",
-            "Built reusable, accessible component libraries and strongly-typed API clients consumed across multiple product squads.",
-            "Collaborated across async product/design teams to ship merchant dashboards and analytics workflows ahead of schedule.",
+            f"Delivered production Next.js (App Router) and TypeScript web applications with Tailwind CSS, reducing bundle size by 28%.",
+            "Built reusable, strongly-typed React component libraries and REST/GraphQL integrations for distributed squads.",
+            "Shipped internal analytics dashboards and merchant portals using Next.js, TypeScript, and Tailwind CSS.",
         ]
         questions = [
             "When do you choose React Server Components vs. Client Components in Next.js App Router, and how do you avoid hydration mismatches?",
@@ -48,9 +53,9 @@ def _mock_write_kit(job: Dict[str, Any]) -> WriterKit:
         ]
 
     cold_pitch = (
-        f"Hi Hiring Team at {company} — I noticed your opening for {title} ({job.get('work_type', 'On-site')}).\n"
-        f"I'm a Lahore-based engineer with 4+ years shipping production Swift/iOS, Next.js/TypeScript, and Unity AR apps.\n"
-        f"Would love to share how I've scaled 80k+ MAU mobile/web products—open to a quick 15-min chat this week?"
+        f"Hi Hiring Team at {company} — noticed your {title} opening ({job.get('work_type', 'On-site')}).\n"
+        f"I'm a Lahore-based engineer with 4+ years shipping Swift/iOS (80k+ MAU), Next.js/TypeScript, and Unity AR products.\n"
+        f"Happy to share relevant work samples — open to a brief 15-min technical chat this week?"
     )
 
     return WriterKit(
@@ -79,69 +84,82 @@ class WriterAgent(BaseAgent):
             return []
 
         cv_text = settings.get("cv_text", "")
-        system_prompt = settings.get("prompts", {}).get("writer") or DEFAULT_SYSTEM_PROMPTS["writer"]
+        base_prompt = settings.get("prompts", {}).get("writer") or DEFAULT_SYSTEM_PROMPTS["writer"]
+        system_prompt = f"{base_prompt}\n\n{_FACT_GROUNDING_RULES}"
 
-        client = None
-        if not mock_mode:
-            if not GEMINI_API_KEY or GEMINI_API_KEY == "your_gemini_api_key_here":
-                raise RuntimeError("GEMINI_API_KEY is missing in .env. Set it or enable Mock/Test Mode.")
-            client = genai.Client(api_key=GEMINI_API_KEY)
+        if not mock_mode and (not GEMINI_API_KEY or GEMINI_API_KEY == "your_gemini_api_key_here"):
+            raise RuntimeError("GEMINI_API_KEY is missing in .env. Set it or enable Mock/Test Mode.")
 
-        enriched_kits: List[Dict[str, Any]] = []
         total = len(shortlisted_jobs)
+        sem = asyncio.Semaphore(3)
+        completed_count = 0
+        progress_lock = asyncio.Lock()
 
-        for idx, job in enumerate(shortlisted_jobs, start=1):
-            self.check_cancelled()
-            await self.set_state(
-                AgentStatus.RUNNING,
-                f"Crafting kit for {job['title']} @ {job['company']}",
-                idx - 1,
-                total,
-            )
+        await self.set_state(
+            AgentStatus.RUNNING,
+            f"Crafting {total} fact-grounded application kits (parallel x3)...",
+            0,
+            total,
+        )
 
-            if mock_mode:
-                await asyncio.sleep(0.35)
-                kit = _mock_write_kit(job)
-            else:
-                prompt = (
-                    f"CANDIDATE CV:\n{cv_text}\n\n"
-                    f"TARGET JOB:\n"
-                    f"Title: {job['title']}\n"
-                    f"Company: {job['company']}\n"
-                    f"Work Type: {job.get('work_type', 'On-site')}\n"
-                    f"Fit Reason: {job.get('fit_reason', '')}\n"
-                    f"Description:\n{job.get('description', '')[:4000]}\n\n"
-                    "Generate:\n"
-                    "1. Exactly 3 tailored, ATS-friendly CV bullet points.\n"
-                    "2. A 3-line direct cold pitch for the hiring manager (LinkedIn DM / email).\n"
-                    "3. Exactly 2 likely technical interview questions."
-                )
-                try:
-                    raw_text = await generate_with_fallback(
-                        contents=prompt,
-                        system_instruction=system_prompt,
-                        response_schema=WriterKit,
-                        temperature=0.4,
-                        timeout_seconds=20.0,
-                    )
-                    kit = WriterKit.model_validate(json.loads(raw_text)) if raw_text else _mock_write_kit(job)
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:
-                    await self.log(
-                        f"Writer fallback used for {job['title']} @ {job['company']} ({exc})",
-                        level="WARN",
-                    )
+        async def _generate_for_job(job: Dict[str, Any]) -> Dict[str, Any]:
+            nonlocal completed_count
+            async with sem:
+                self.check_cancelled()
+                if mock_mode:
+                    await asyncio.sleep(0.2)
                     kit = _mock_write_kit(job)
+                else:
+                    prompt = (
+                        f"CANDIDATE CV:\n{cv_text}\n\n"
+                        f"TARGET JOB:\n"
+                        f"Title: {job['title']}\n"
+                        f"Company: {job['company']}\n"
+                        f"Work Type: {job.get('work_type', 'On-site')}\n"
+                        f"Fit Reason: {job.get('fit_reason', '')}\n"
+                        f"Description:\n{job.get('description', '')[:4000]}\n\n"
+                        "Generate strictly grounded in CANDIDATE CV:\n"
+                        "1. Exactly 3 tailored, ATS-friendly CV bullet points using ONLY verified CV facts.\n"
+                        "2. A 3-line direct cold pitch for the hiring manager (NO cliches like 'I am excited to apply' or 'I am passionate about').\n"
+                        "3. Exactly 2 likely technical interview questions."
+                    )
+                    try:
+                        raw_text = await generate_with_fallback(
+                            contents=prompt,
+                            system_instruction=system_prompt,
+                            response_schema=WriterKit,
+                            temperature=0.3,
+                            timeout_seconds=20.0,
+                        )
+                        kit = WriterKit.model_validate(json.loads(raw_text)) if raw_text else _mock_write_kit(job)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        await self.log(
+                            f"Writer fallback used for {job['title']} @ {job['company']} ({exc})",
+                            level="WARN",
+                        )
+                        kit = _mock_write_kit(job)
 
-            enriched = {
-                **job,
-                "cv_bullets": kit.cv_bullets,
-                "cold_pitch": kit.cold_pitch,
-                "interview_questions": kit.interview_questions,
-            }
-            enriched_kits.append(enriched)
-            await self.log(f"Kit ready for {job['title']} @ {job['company']} (3 bullets, pitch, 2 Qs).")
+                enriched = {
+                    **job,
+                    "cv_bullets": kit.cv_bullets,
+                    "cold_pitch": kit.cold_pitch,
+                    "interview_questions": kit.interview_questions,
+                }
+                async with progress_lock:
+                    completed_count += 1
+                    current = completed_count
+                await self.log(f"Kit ready for {job['title']} @ {job['company']} (3 bullets, pitch, 2 Qs).")
+                await self.set_state(
+                    AgentStatus.RUNNING,
+                    f"Crafted {current}/{total} application kits",
+                    current,
+                    total,
+                )
+                return enriched
+
+        enriched_kits = list(await asyncio.gather(*(_generate_for_job(j) for j in shortlisted_jobs)))
 
         await self.set_state(
             AgentStatus.COMPLETED,

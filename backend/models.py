@@ -17,11 +17,22 @@ class JobStatus(str, Enum):
     REJECTED = "Rejected"
 
 
+class TrustBadge(str, Enum):
+    HIGH = "High"
+    MEDIUM = "Medium"
+    LOW = "Low"
+
+
 class RecruiterEvaluation(BaseModel):
-    match_score: float = Field(..., ge=0, le=10, description="Match score from 0 to 10")
+    match_score: float = Field(..., ge=0, le=100, description="Deterministic hybrid match score from 0 to 100")
     fit_reason: str = Field(..., description="One-line explanation of candidate fit")
     missing_skills: List[str] = Field(default_factory=list, description="Key skills missing from CV")
     salary_or_type: str = Field(..., description="Work type and salary if mentioned, e.g. 'Hybrid · Lahore · PKR 300k'")
+    must_have_matched: List[str] = Field(default_factory=list, description="Must-have skills matched from CV")
+    must_have_missing: List[str] = Field(default_factory=list, description="Must-have skills missing from CV")
+    experience_gap_years: float = Field(default=0.0, description="Years gap between required and candidate experience")
+    pakistan_eligible: str = Field(default="unclear", description="true, false, or unclear")
+    red_flags: List[str] = Field(default_factory=list, description="Risk or mismatch flags")
 
 
 class WriterKit(BaseModel):
@@ -38,6 +49,7 @@ class JobRecord(BaseModel):
     work_type: str = "On-site"
     url: str
     source: str = "linkedin"
+    category: str = ""
     description: str = ""
     posted_at: Optional[str] = None
     match_score: float = 0.0
@@ -49,6 +61,10 @@ class JobRecord(BaseModel):
     interview_questions: List[str] = Field(default_factory=list)
     shortlisted: bool = False
     status: JobStatus = JobStatus.NEW
+    trust_score: int = 50
+    trust_badge: TrustBadge = TrustBadge.MEDIUM
+    authenticity_flags: List[str] = Field(default_factory=list)
+    source_tier: int = 2
     run_id: Optional[int] = None
     created_at: Optional[str] = None
 
@@ -62,7 +78,7 @@ class SettingsPayload(BaseModel):
     keywords: List[str]
     location: str
     hours_old: int = Field(ge=1, le=720)
-    min_match_score: float = Field(ge=0, le=10)
+    min_match_score: float = Field(ge=0, le=100)
     telegram_enabled: bool = False
     auto_schedule_enabled: bool = False
     mock_mode: bool = True

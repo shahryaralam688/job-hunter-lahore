@@ -44,6 +44,7 @@ def init_db() -> None:
                 work_type TEXT NOT NULL DEFAULT 'On-site',
                 url TEXT NOT NULL UNIQUE,
                 source TEXT NOT NULL DEFAULT 'linkedin',
+                category TEXT NOT NULL DEFAULT '',
                 description TEXT NOT NULL DEFAULT '',
                 posted_at TEXT,
                 match_score REAL NOT NULL DEFAULT 0,
@@ -55,6 +56,10 @@ def init_db() -> None:
                 interview_questions TEXT NOT NULL DEFAULT '[]',
                 shortlisted INTEGER NOT NULL DEFAULT 0,
                 status TEXT NOT NULL DEFAULT 'New',
+                trust_score INTEGER NOT NULL DEFAULT 50,
+                trust_badge TEXT NOT NULL DEFAULT 'Medium',
+                authenticity_flags TEXT NOT NULL DEFAULT '[]',
+                source_tier INTEGER NOT NULL DEFAULT 2,
                 run_id INTEGER,
                 created_at TEXT NOT NULL
             );
@@ -86,6 +91,27 @@ def init_db() -> None:
                 value TEXT NOT NULL
             );
             """
+        )
+
+        # Safe incremental migrations for existing SQLite databases
+        existing_cols = {
+            row["name"] for row in conn.execute("PRAGMA table_info(jobs)").fetchall()
+        }
+        migrations = [
+            ("category", "TEXT NOT NULL DEFAULT ''"),
+            ("trust_score", "INTEGER NOT NULL DEFAULT 50"),
+            ("trust_badge", "TEXT NOT NULL DEFAULT 'Medium'"),
+            ("authenticity_flags", "TEXT NOT NULL DEFAULT '[]'"),
+            ("source_tier", "INTEGER NOT NULL DEFAULT 2"),
+        ]
+        for col_name, col_def in migrations:
+            if col_name not in existing_cols:
+                conn.execute(f"ALTER TABLE jobs ADD COLUMN {col_name} {col_def}")
+
+        # Fast lookup index for normalized (title, company) deduplication
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_jobs_title_company "
+            "ON jobs (lower(trim(title)), lower(trim(company)))"
         )
 
         defaults = {
@@ -145,16 +171,34 @@ def title_company_exists(title: str, company: str) -> bool:
     return row is not None
 
 
+def get_existing_dedup_sets() -> tuple[set[str], set[tuple[str, str]]]:
+    """Load existing URLs and normalized (title, company) pairs in a single DB round-trip."""
+    generic_cos = {"", "unknown company", "employer", "pakistan employer (jobz.pk)"}
+    urls: set[str] = set()
+    title_companies: set[tuple[str, str]] = set()
+    with get_conn() as conn:
+        rows = conn.execute("SELECT url, title, company FROM jobs").fetchall()
+    for row in rows:
+        if row["url"]:
+            urls.add(str(row["url"]))
+        t = " ".join(str(row["title"] or "").lower().split())
+        c = " ".join(str(row["company"] or "").lower().split())
+        if t and c and c not in generic_cos:
+            title_companies.add((t, c))
+    return urls, title_companies
+
+
 def save_job(job: Dict[str, Any]) -> Optional[int]:
     with get_conn() as conn:
         cur = conn.execute(
             """
             INSERT OR IGNORE INTO jobs (
-                title, company, location, work_type, url, source, description, posted_at,
+                title, company, location, work_type, url, source, category, description, posted_at,
                 match_score, fit_reason, missing_skills, salary_or_type,
                 cv_bullets, cold_pitch, interview_questions,
-                shortlisted, status, run_id, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                shortlisted, status, trust_score, trust_badge, authenticity_flags, source_tier,
+                run_id, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 job["title"],
@@ -163,6 +207,7 @@ def save_job(job: Dict[str, Any]) -> Optional[int]:
                 job.get("work_type", "On-site"),
                 job["url"],
                 job.get("source", "linkedin"),
+                job.get("category", ""),
                 job.get("description", ""),
                 job.get("posted_at"),
                 float(job.get("match_score", 0.0)),
@@ -174,6 +219,10 @@ def save_job(job: Dict[str, Any]) -> Optional[int]:
                 json.dumps(job.get("interview_questions", [])),
                 1 if job.get("shortlisted") else 0,
                 job.get("status", "New"),
+                int(job.get("trust_score", 50)),
+                str(job.get("trust_badge", "Medium")),
+                json.dumps(job.get("authenticity_flags", [])),
+                int(job.get("source_tier", 2)),
                 job.get("run_id"),
                 job.get("created_at") or utc_now_iso(),
             ),
@@ -182,6 +231,7 @@ def save_job(job: Dict[str, Any]) -> Optional[int]:
 
 
 def _row_to_job(row: sqlite3.Row) -> Dict[str, Any]:
+    keys = set(row.keys())
     return {
         "id": row["id"],
         "title": row["title"],
@@ -190,6 +240,7 @@ def _row_to_job(row: sqlite3.Row) -> Dict[str, Any]:
         "work_type": row["work_type"],
         "url": row["url"],
         "source": row["source"],
+        "category": row["category"] if "category" in keys else "",
         "description": row["description"],
         "posted_at": row["posted_at"],
         "match_score": row["match_score"],
@@ -201,6 +252,10 @@ def _row_to_job(row: sqlite3.Row) -> Dict[str, Any]:
         "interview_questions": json.loads(row["interview_questions"] or "[]"),
         "shortlisted": bool(row["shortlisted"]),
         "status": row["status"],
+        "trust_score": int(row["trust_score"]) if "trust_score" in keys and row["trust_score"] is not None else 50,
+        "trust_badge": row["trust_badge"] if "trust_badge" in keys and row["trust_badge"] else "Medium",
+        "authenticity_flags": json.loads((row["authenticity_flags"] if "authenticity_flags" in keys else None) or "[]"),
+        "source_tier": int(row["source_tier"]) if "source_tier" in keys and row["source_tier"] is not None else 2,
         "run_id": row["run_id"],
         "created_at": row["created_at"],
     }

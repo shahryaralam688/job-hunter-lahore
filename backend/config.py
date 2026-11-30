@@ -21,8 +21,27 @@ SUPABASE_ANON_KEY = (os.getenv("SUPABASE_ANON_KEY") or os.getenv("NEXT_PUBLIC_SU
 DATABASE_PATH = os.getenv("DATABASE_PATH", str(Path(__file__).resolve().parent / "job_hunter.db"))
 CORS_ORIGINS = [
     origin.strip()
-    for origin in os.getenv("CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000").split(",")
+    for origin in os.getenv(
+        "CORS_ORIGINS",
+        "http://localhost:3000,http://127.0.0.1:3000,https://job-hunter-lahore.vercel.app",
+    ).split(",")
     if origin.strip()
+]
+GREENHOUSE_BOARDS = [
+    b.strip()
+    for b in os.getenv(
+        "GREENHOUSE_BOARDS",
+        "gitlab,canonical,automattic,remotecom,bazaartech,sadapay,dubizzle",
+    ).split(",")
+    if b.strip()
+]
+LEVER_BOARDS = [
+    b.strip()
+    for b in os.getenv(
+        "LEVER_BOARDS",
+        "careem,toptal,xapo",
+    ).split(",")
+    if b.strip()
 ]
 
 DEFAULT_CV_TEXT = """MUHAMMAD ALI RAZA

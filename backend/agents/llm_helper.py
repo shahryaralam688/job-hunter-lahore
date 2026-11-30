@@ -18,6 +18,19 @@ def get_fallback_models() -> List[str]:
     return ordered
 
 
+_GENAI_CLIENT: Optional[genai.Client] = None
+_GENAI_CLIENT_KEY: str = ""
+
+
+def _get_genai_client() -> genai.Client:
+    """Return a reusable module-level genai.Client singleton."""
+    global _GENAI_CLIENT, _GENAI_CLIENT_KEY
+    if _GENAI_CLIENT is None or _GENAI_CLIENT_KEY != GEMINI_API_KEY:
+        _GENAI_CLIENT = genai.Client(api_key=GEMINI_API_KEY)
+        _GENAI_CLIENT_KEY = GEMINI_API_KEY
+    return _GENAI_CLIENT
+
+
 async def generate_with_fallback(
     contents: str,
     system_instruction: str,
@@ -29,10 +42,7 @@ async def generate_with_fallback(
     if not GEMINI_API_KEY or GEMINI_API_KEY == "your_gemini_api_key_here":
         return None
 
-    client = genai.Client(
-        api_key=GEMINI_API_KEY,
-        http_options=types.HttpOptions(timeout=int(timeout_seconds * 1000)),
-    )
+    client = _get_genai_client()
 
     cfg_kwargs = {
         "system_instruction": system_instruction,
