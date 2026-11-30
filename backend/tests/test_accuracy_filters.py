@@ -19,11 +19,13 @@ from agents.category_agent import (  # noqa: E402
 from agents.pipeline_manager import PipelineManager  # noqa: E402
 from agents.recruiter_agent import (  # noqa: E402
     _prefilter_score,
+    classify_job_bucket,
     compute_hybrid_score,
     compute_local_overlap_score,
 )
 from agents.scout_agent import verify_authenticity  # noqa: E402
 import database  # noqa: E402
+from models import JobBucket  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -212,6 +214,34 @@ def test_recruiter_hybrid_score_deterministic_and_penalizes_ineligible():
     assert good_score > bad_geo_score
 
 
+def test_recruiter_three_bucket_classification():
+    core_job = {
+        "title": "Senior iOS Engineer (SwiftUI)",
+        "company": "Arbisoft",
+        "description": "Build SwiftUI apps in Lahore.",
+    }
+    adjacent_job = {
+        "title": "Mobile Tech Lead (Flutter / iOS)",
+        "company": "Systems Limited",
+        "description": "Cross-platform mobile leadership with Flutter & Swift.",
+    }
+    broad_gov_job = {
+        "title": "Assistant Director IT (PPSC / PITB)",
+        "company": "Punjab Information Technology Board",
+        "description": "Government public sector IT role via PPSC in Lahore.",
+    }
+    broad_mto_job = {
+        "title": "Management Trainee Officer (Bank MTO)",
+        "company": "HBL",
+        "description": "Graduate Trainee / Bank MTO program across Pakistan.",
+    }
+
+    assert classify_job_bucket(core_job, 86.0) == JobBucket.CORE_MATCH
+    assert classify_job_bucket(adjacent_job, 64.0) == JobBucket.ADJACENT_FIT
+    assert classify_job_bucket(broad_gov_job, 82.0) == JobBucket.BROAD_ELIGIBLE
+    assert classify_job_bucket(broad_mto_job, 60.0) == JobBucket.BROAD_ELIGIBLE
+
+
 # ---------------------------------------------------------------------------
 # 3. CategoryAgent: avoid_roles, seniority lock & bounded LRU cache
 # ---------------------------------------------------------------------------
@@ -286,7 +316,7 @@ def test_category_agent_narrows_to_focused_categories():
 
 def test_db_migration_and_mock_pipeline_e2e(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     test_db = tmp_path / "legacy_test.db"
-    # Create a legacy jobs table missing category & authenticity columns
+    # Create a legacy jobs table missing category, job_bucket & authenticity columns
     conn = sqlite3.connect(test_db)
     conn.execute(
         """
@@ -323,7 +353,7 @@ def test_db_migration_and_mock_pipeline_e2e(tmp_path: Path, monkeypatch: pytest.
     # Verify new columns migrated cleanly
     with database.get_conn() as c:
         cols = {r["name"] for r in c.execute("PRAGMA table_info(jobs)").fetchall()}
-    assert {"category", "trust_score", "trust_badge", "authenticity_flags", "source_tier"}.issubset(cols)
+    assert {"category", "job_bucket", "trust_score", "trust_badge", "authenticity_flags", "source_tier"}.issubset(cols)
 
     # Run full 6-agent pipeline in MOCK mode end-to-end
     async def _run_pipeline():
@@ -349,6 +379,7 @@ def test_db_migration_and_mock_pipeline_e2e(tmp_path: Path, monkeypatch: pytest.
     assert len(tcs) > 0
     for j in shortlisted:
         assert j["category"] != ""
+        assert j["job_bucket"] in ("core_match", "adjacent_fit", "broad_eligible")
         assert j["trust_badge"] in ("High", "Medium", "Low")
         assert 0 <= j["trust_score"] <= 100
         assert j["match_score"] >= 70.0

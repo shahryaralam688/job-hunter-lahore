@@ -45,6 +45,7 @@ def init_db() -> None:
                 url TEXT NOT NULL UNIQUE,
                 source TEXT NOT NULL DEFAULT 'linkedin',
                 category TEXT NOT NULL DEFAULT '',
+                job_bucket TEXT NOT NULL DEFAULT 'core_match',
                 description TEXT NOT NULL DEFAULT '',
                 posted_at TEXT,
                 match_score REAL NOT NULL DEFAULT 0,
@@ -99,6 +100,7 @@ def init_db() -> None:
         }
         migrations = [
             ("category", "TEXT NOT NULL DEFAULT ''"),
+            ("job_bucket", "TEXT NOT NULL DEFAULT 'core_match'"),
             ("trust_score", "INTEGER NOT NULL DEFAULT 50"),
             ("trust_badge", "TEXT NOT NULL DEFAULT 'Medium'"),
             ("authenticity_flags", "TEXT NOT NULL DEFAULT '[]'"),
@@ -193,12 +195,12 @@ def save_job(job: Dict[str, Any]) -> Optional[int]:
         cur = conn.execute(
             """
             INSERT OR IGNORE INTO jobs (
-                title, company, location, work_type, url, source, category, description, posted_at,
+                title, company, location, work_type, url, source, category, job_bucket, description, posted_at,
                 match_score, fit_reason, missing_skills, salary_or_type,
                 cv_bullets, cold_pitch, interview_questions,
                 shortlisted, status, trust_score, trust_badge, authenticity_flags, source_tier,
                 run_id, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 job["title"],
@@ -208,6 +210,7 @@ def save_job(job: Dict[str, Any]) -> Optional[int]:
                 job["url"],
                 job.get("source", "linkedin"),
                 job.get("category", ""),
+                str(job.get("job_bucket", "core_match")),
                 job.get("description", ""),
                 job.get("posted_at"),
                 float(job.get("match_score", 0.0)),
@@ -241,6 +244,7 @@ def _row_to_job(row: sqlite3.Row) -> Dict[str, Any]:
         "url": row["url"],
         "source": row["source"],
         "category": row["category"] if "category" in keys else "",
+        "job_bucket": row["job_bucket"] if "job_bucket" in keys and row["job_bucket"] else "core_match",
         "description": row["description"],
         "posted_at": row["posted_at"],
         "match_score": row["match_score"],

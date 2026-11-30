@@ -75,13 +75,14 @@ class DispatcherAgent(BaseAgent):
                     safe_company = html.escape(str(m.get("company", "")))
                     safe_work_type = html.escape(str(m.get("work_type", "On-site")))
                     safe_trust = html.escape(str(m.get("trust_badge", "Medium")))
+                    safe_bucket = html.escape(str(m.get("job_bucket", "core_match")))
                     safe_reason = html.escape(str(m.get("fit_reason", "")))
                     safe_url = html.escape(str(m.get("url", "")), quote=True)
                     score_val = float(m.get("match_score", 0.0))
                     score_str = f"{score_val:.1f}/100" if score_val > 10.0 else f"{score_val:.1f}/10"
                     lines.append(
                         f"• <b>{safe_title}</b> @ {safe_company} "
-                        f"({score_str} · {safe_work_type} · Trust: <b>{safe_trust}</b>)\n"
+                        f"({score_str} · {safe_work_type} · Bucket: <b>{safe_bucket}</b> · Trust: <b>{safe_trust}</b>)\n"
                         f"  <i>{safe_reason}</i>\n"
                         f"  <a href=\"{safe_url}\">Apply Link</a>"
                     )
@@ -119,7 +120,13 @@ class DispatcherAgent(BaseAgent):
             try:
                 async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
                     for kit in kits:
-                        resp = await client.post(GOOGLE_SHEET_WEBHOOK_URL, json=kit)
+                        sheet_payload = {
+                            **kit,
+                            "job_bucket": str(kit.get("job_bucket", "core_match")),
+                            "trust_badge": str(kit.get("trust_badge", "Medium")),
+                            "trust_score": int(kit.get("trust_score", 50)),
+                        }
+                        resp = await client.post(GOOGLE_SHEET_WEBHOOK_URL, json=sheet_payload)
                         if resp.status_code == 200:
                             sheets_synced += 1
                 await self.log(f"Synced {sheets_synced}/{len(kits)} shortlisted kits to Google Sheets.")

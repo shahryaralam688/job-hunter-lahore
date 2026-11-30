@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 from agents.base import BaseAgent
 from agents.llm_helper import generate_with_fallback
 from config import DEFAULT_SYSTEM_PROMPTS, GEMINI_API_KEY
-from models import AgentStatus, RecruiterEvaluation
+from models import AgentStatus, JobBucket, RecruiterEvaluation
 
 
 class BatchEvaluationItem(BaseModel):
@@ -176,6 +176,39 @@ def compute_hybrid_score(
     return round(max(0.0, min(100.0, combined)), 1)
 
 
+BROAD_ELIGIBLE_TERMS = (
+    "ppsc",
+    "fpsc",
+    "pitb",
+    "nadra",
+    "sbp",
+    "government",
+    "public sector",
+    "assistant director",
+    "bank mto",
+    "management trainee",
+    "mto ",
+    "graduate trainee",
+    "trainee officer",
+    "it officer",
+)
+
+
+def classify_job_bucket(job: Dict[str, Any], match_score: float) -> JobBucket:
+    """
+    Classify each evaluated role into one of 3 buckets:
+      - broad_eligible: Government / PPSC / PITB / Bank MTO / Graduate Trainee roles
+      - core_match: High CV/stack match (match_score >= 75)
+      - adjacent_fit: Transferable skills / similar roles (55 <= match_score < 75, or fallback)
+    """
+    text = f"{job.get('title', '')} {job.get('company', '')} {job.get('category', '')} {job.get('description', '')[:600]}".lower()
+    if any(term in text for term in BROAD_ELIGIBLE_TERMS):
+        return JobBucket.BROAD_ELIGIBLE
+    if match_score >= 75.0:
+        return JobBucket.CORE_MATCH
+    return JobBucket.ADJACENT_FIT
+
+
 def _prefilter_score(
     job: Dict[str, Any],
     cv_text: str,
@@ -246,6 +279,7 @@ def _local_fallback_evaluate(
             match_score=final_score,
             fit_reason="Core stack requires Java/Spring Boot & Kafka, outside your iOS/React/Python profile.",
             missing_skills=missing,
+            job_bucket=classify_job_bucket(job, final_score),
             must_have_matched=[],
             must_have_missing=missing,
             experience_gap_years=2.0,
@@ -283,6 +317,7 @@ def _local_fallback_evaluate(
         match_score=final_score,
         fit_reason=f"Overlap on {', '.join(must_matched[:4])} for {job.get('work_type', 'On-site')} role at {job['company']}.",
         missing_skills=missing,
+        job_bucket=classify_job_bucket(job, final_score),
         must_have_matched=must_matched,
         must_have_missing=missing,
         experience_gap_years=0.0,
@@ -411,6 +446,7 @@ class RecruiterAgent(BaseAgent):
                                     match_score=final_score,
                                     fit_reason=item.fit_reason or "Evaluated via structured rubric.",
                                     missing_skills=item.must_have_missing,
+                                    job_bucket=classify_job_bucket(job_ref, final_score),
                                     must_have_matched=item.must_have_matched,
                                     must_have_missing=item.must_have_missing,
                                     experience_gap_years=item.experience_gap_years,
@@ -429,6 +465,7 @@ class RecruiterAgent(BaseAgent):
 
             for idx, job in enumerate(batch):
                 ev = eval_map.get(idx) or _local_fallback_evaluate(job, cv_text, cv_skills)
+                bucket_val = ev.job_bucket.value if isinstance(ev.job_bucket, JobBucket) else str(ev.job_bucket)
                 is_shortlisted = ev.match_score >= min_score_100 and ev.pakistan_eligible != "false"
                 merged = {
                     **job,
@@ -436,6 +473,7 @@ class RecruiterAgent(BaseAgent):
                     "fit_reason": ev.fit_reason,
                     "missing_skills": ev.missing_skills,
                     "salary_or_type": ev.salary_or_type,
+                    "job_bucket": bucket_val,
                     "shortlisted": is_shortlisted,
                 }
                 evaluated.append(merged)
@@ -443,12 +481,12 @@ class RecruiterAgent(BaseAgent):
                 if is_shortlisted:
                     shortlisted.append(merged)
                     await self.log(
-                        f"SHORTLISTED [{merged['match_score']:.1f}/100 · Trust:{job.get('trust_badge', 'Medium')}] "
+                        f"SHORTLISTED [{merged['match_score']:.1f}/100 · {bucket_val} · Trust:{job.get('trust_badge', 'Medium')}] "
                         f"{job['title']} @ {job['company']} — {ev.fit_reason}"
                     )
                 else:
                     await self.log(
-                        f"SKIPPED [{merged['match_score']:.1f}/100 < {min_score_100:.0f}] "
+                        f"SKIPPED [{merged['match_score']:.1f}/100 < {min_score_100:.0f} · {bucket_val}] "
                         f"{job['title']} @ {job['company']}"
                     )
 

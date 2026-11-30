@@ -23,11 +23,18 @@ class TrustBadge(str, Enum):
     LOW = "Low"
 
 
+class JobBucket(str, Enum):
+    CORE_MATCH = "core_match"
+    ADJACENT_FIT = "adjacent_fit"
+    BROAD_ELIGIBLE = "broad_eligible"
+
+
 class RecruiterEvaluation(BaseModel):
     match_score: float = Field(..., ge=0, le=100, description="Deterministic hybrid match score from 0 to 100")
     fit_reason: str = Field(..., description="One-line explanation of candidate fit")
     missing_skills: List[str] = Field(default_factory=list, description="Key skills missing from CV")
     salary_or_type: str = Field(..., description="Work type and salary if mentioned, e.g. 'Hybrid · Lahore · PKR 300k'")
+    job_bucket: JobBucket = Field(default=JobBucket.CORE_MATCH, description="core_match, adjacent_fit, or broad_eligible")
     must_have_matched: List[str] = Field(default_factory=list, description="Must-have skills matched from CV")
     must_have_missing: List[str] = Field(default_factory=list, description="Must-have skills missing from CV")
     experience_gap_years: float = Field(default=0.0, description="Years gap between required and candidate experience")
@@ -50,6 +57,7 @@ class JobRecord(BaseModel):
     url: str
     source: str = "linkedin"
     category: str = ""
+    job_bucket: JobBucket = JobBucket.CORE_MATCH
     description: str = ""
     posted_at: Optional[str] = None
     match_score: float = 0.0
